@@ -220,7 +220,7 @@ spec:
     - name: source
   steps:
     - name: build-artifacts
-      image: quay.io/hummingbird/go:1.27@sha256:994c2e37488f6f038bee3f188e22e02ada0c3ba6985e9212312963eb8be5c6cd
+      image: quay.io/hummingbird/go:1.27@sha256:edb8246ff4af435420874ffed6d245deec3022cb1b739912abcc628594d8fe86
       workingDir: $(workspaces.source.path)
       script: |
         $!/usr/bin/env bash
