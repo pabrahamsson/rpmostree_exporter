@@ -82,7 +82,7 @@ spec:
             - name: source
           steps:
             - name: build
-              image: quay.io/hummingbird/go:1.27@sha256:f7b3333555059fbaa09219283fcd91deffc958d8c249916f7e00c2b309f2c731
+              image: quay.io/hummingbird/go:1.27@sha256:c4f16e21a4d3ec4413d29e88ad452e961687dabe33f6e5abd3a1d7dbfc5a2d85
               workingDir: $(workspaces.source.path)
               script: |
                 git config --global --add safe.directory $(pwd) 
