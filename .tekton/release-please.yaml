@@ -89,7 +89,7 @@ spec:
     - name: source
   steps:
     - name: create-release-pr
-      image: quay.io/pabrahamsson/release-please:17.13@sha256:d5b3d9739e6e2e378c8317cdbbc43ccce884be854e13b0a809c070effa6e4fee
+      image: quay.io/pabrahamsson/release-please:17.13@sha256:13125cce514d1fcddd127422df1aaf0d29b7c36267bad300369e848beea00be8
       env:
         - name: GH_TOKEN
           valueFrom:
