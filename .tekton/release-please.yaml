@@ -101,11 +101,13 @@ spec:
         #!/usr/bin/env bash
         set -e
 
+        # No "|| echo" fallback: release-please exits 0 when there is nothing to do, so a
+        # failure (e.g. a token without write access) must fail the step, not pass silently.
         # Run release-please to create/update PR
         PR_RESULT=$(release-please release-pr \
           --repo-url=pabrahamsson/rpmostree_exporter \
           --token=$GH_TOKEN \
-          --debug || echo "No release PR updates needed")
+          --debug)
 
         echo "PR_RESULT: $PR_RESULT"
 
@@ -123,7 +125,7 @@ spec:
         RELEASE_RESULT=$(release-please github-release \
           --repo-url=pabrahamsson/rpmostree_exporter \
           --token=$GH_TOKEN \
-          --debug || echo "No new release created")
+          --debug)
 
         echo "RELEASE_RESULT: $RELEASE_RESULT"
 
