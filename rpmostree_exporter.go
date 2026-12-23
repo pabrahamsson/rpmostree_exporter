@@ -138,23 +138,45 @@ func fetchUpdates(client client.Client, packages, bootedVersion, stagedVersion *
 			return err
 		}
 
-		var diff Diff
-		if err := json.Unmarshal(buf, &diff); err != nil {
+		if *packages, err = formatPkgDiff(buf); err != nil {
 			return err
 		}
-
-		pkgs := []string{}
-		for _, pkg := range diff.PkgDiff {
-			var p Package
-			if err = json.Unmarshal(pkg[2], &p); err != nil {
-				return err
-			}
-			pkgs = append(pkgs, fmt.Sprintf("%s: %s -> %s", p.PreviousPackage[0], p.PreviousPackage[1], p.NewPackage[1]))
-		}
-		*packages = strings.Join(pkgs, "\n")
 	}
 
 	return nil
+}
+
+// formatPkgDiff turns `rpm-ostree db diff --format=json` output into one "name: old -> new" line per
+// package. Added packages have no PreviousPackage and removed ones no NewPackage: those show "(none)".
+func formatPkgDiff(buf []byte) (string, error) {
+	var diff Diff
+	if err := json.Unmarshal(buf, &diff); err != nil {
+		return "", err
+	}
+
+	pkgs := []string{}
+	for _, pkg := range diff.PkgDiff {
+		if len(pkg) < 3 {
+			continue
+		}
+		var name string
+		var p Package
+		if err := json.Unmarshal(pkg[0], &name); err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal(pkg[2], &p); err != nil {
+			return "", err
+		}
+		from, to := "(none)", "(none)"
+		if len(p.PreviousPackage) > 1 {
+			from = p.PreviousPackage[1]
+		}
+		if len(p.NewPackage) > 1 {
+			to = p.NewPackage[1]
+		}
+		pkgs = append(pkgs, fmt.Sprintf("%s: %s -> %s", name, from, to))
+	}
+	return strings.Join(pkgs, "\n"), nil
 }
 
 func main() {
