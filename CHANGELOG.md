@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.20](https://github.com/pabrahamsson/rpmostree_exporter/compare/v0.8.19...v0.8.20) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/prometheus/common to v0.75.0 ([#422](https://github.com/pabrahamsson/rpmostree_exporter/issues/422)) ([d89d253](https://github.com/pabrahamsson/rpmostree_exporter/commit/d89d25332c8dd0260a6e293dd70db1bc9bfee723))
+* don't panic on added or removed packages in a staged deployment ([#423](https://github.com/pabrahamsson/rpmostree_exporter/issues/423)) ([5d05a4a](https://github.com/pabrahamsson/rpmostree_exporter/commit/5d05a4aa2dd506cb6b802b9ec2dc5f18034da62e))
+
 ## [0.8.19](https://github.com/pabrahamsson/rpmostree_exporter/compare/v0.8.18...v0.8.19) (2026-11-22)
 
 
