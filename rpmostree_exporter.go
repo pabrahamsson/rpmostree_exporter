@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,7 +14,6 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
-	"github.com/coreos/rpmostree-client-go/pkg/client"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/common/promslog"
@@ -26,14 +27,15 @@ const (
 	namespace = "rpmostree"
 )
 
+// Covers a whole scrape. Below Prometheus' default scrape_timeout of 10s, so rpmostree_up 0 still gets out.
+var scrapeTimeout = 8 * time.Second
+
 var (
-	clientID      = "rpmostree_exporter"
-	rpmostreeInfo = prometheus.NewDesc(prometheus.BuildFQName(namespace, "version", "info"), "rpm-ostree info.", []string{"release_date", "version"}, nil)
-	rpmostreeUp   = prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "up"), "Was the last scrape of rpm-ostree successful.", nil, nil)
+	rpmostreeUp               = prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "up"), "Was the last scrape of rpm-ostree successful.", nil, nil)
+	rpmostreeUpdatesAvailable = prometheus.NewDesc(prometheus.BuildFQName(namespace, "", "updates_available"), "Is there a staged rpm-ostree deployment available.", []string{"booted", "staged", "packages"}, nil)
 )
 
 type Exporter struct {
-	client           client.Client
 	mutex            sync.RWMutex
 	up               prometheus.Gauge
 	totalScrapes     prometheus.Counter
@@ -43,7 +45,6 @@ type Exporter struct {
 
 func NewExporter(logger slog.Logger) (*Exporter, error) {
 	return &Exporter{
-		client: client.NewClient(clientID),
 		totalScrapes: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "exporter_scrapes_total",
@@ -66,8 +67,8 @@ func NewExporter(logger slog.Logger) (*Exporter, error) {
 // Describe describes all the metrics ever exported by the rpmostree exporter.
 // It implements prometheus.Collector.
 func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
-	ch <- rpmostreeInfo
 	ch <- rpmostreeUp
+	ch <- rpmostreeUpdatesAvailable
 	ch <- e.totalScrapes.Desc()
 }
 
@@ -85,10 +86,12 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 
 func (e *Exporter) scrape(ch chan<- prometheus.Metric) (up float64) {
 	e.totalScrapes.Inc()
-	var err error
 	var packages, bootedVersion, stagedVersion string
 
-	if err = fetchUpdates(e.client, &packages, &bootedVersion, &stagedVersion); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+	defer cancel()
+	if err := fetchUpdates(ctx, &packages, &bootedVersion, &stagedVersion); err != nil {
+		e.logger.Error("Scrape failed", slog.Any("err", err))
 		return 0
 	}
 
@@ -96,9 +99,7 @@ func (e *Exporter) scrape(ch chan<- prometheus.Metric) (up float64) {
 	if stagedVersion != "" {
 		value = 1
 	}
-	desc := prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, "", "updates_available"), "Is there a staged rpm-ostree deployment available.", []string{"booted", "staged", "packages"}, nil)
-	ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, []string{bootedVersion, stagedVersion, packages}...)
+	ch <- prometheus.MustNewConstMetric(rpmostreeUpdatesAvailable, prometheus.GaugeValue, value, bootedVersion, stagedVersion, packages)
 
 	return 1
 }
@@ -114,32 +115,78 @@ type Package struct {
 	NewPackage      []string
 }
 
-func newCmd(clientid string, args ...string) *exec.Cmd {
-	// #nosec G204
-	r := exec.Command("rpm-ostree", args...)
-	r.Env = append(r.Env, "RPMOSTREE_CLIENT_ID", clientid)
-	return r
+type Status struct {
+	Deployments []Deployment `json:"deployments"`
 }
 
-func fetchUpdates(client client.Client, packages, bootedVersion, stagedVersion *string) error {
-	status, err := client.QueryStatus()
+type Deployment struct {
+	Version      string `json:"version"`
+	Booted       bool   `json:"booted"`
+	Staged       bool   `json:"staged"`
+	Checksum     string `json:"checksum"`
+	BaseChecksum string `json:"base-checksum"` // Only set when packages are layered.
+}
+
+func (d *Deployment) baseChecksum() string {
+	if d.BaseChecksum != "" {
+		return d.BaseChecksum
+	}
+	return d.Checksum
+}
+
+func rpmOstree(ctx context.Context, args ...string) ([]byte, error) {
+	// #nosec G204
+	c := exec.CommandContext(ctx, "rpm-ostree", args...)
+	c.Env = append(os.Environ(), "RPMOSTREE_CLIENT_ID=rpmostree_exporter")
+	c.WaitDelay = time.Second // Don't wait forever on a grandchild that holds stdout open.
+	buf, err := c.Output()
+	if err == nil {
+		return buf, nil
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+	}
+	return nil, fmt.Errorf("rpm-ostree %s: %w", args[0], err)
+}
+
+func fetchUpdates(ctx context.Context, packages, bootedVersion, stagedVersion *string) error {
+	buf, err := rpmOstree(ctx, "status", "--json")
 	if err != nil {
 		return err
 	}
+	var status Status
+	if err := json.Unmarshal(buf, &status); err != nil {
+		return fmt.Errorf("parse rpm-ostree status: %w", err)
+	}
 
-	booted, _ := status.GetBootedDeployment()
-	staged := status.GetStagedDeployment()
+	var booted, staged *Deployment
+	for i := range status.Deployments {
+		d := &status.Deployments[i]
+		if d.Booted {
+			booted = d
+		}
+		if d.Staged {
+			staged = d
+		}
+	}
+	if booted == nil {
+		return errors.New("no booted deployment found")
+	}
+
 	*bootedVersion = booted.Version
 	if staged != nil {
 		*stagedVersion = staged.Version
-		c := newCmd(clientID, "db", "diff", "--format=json", booted.GetBaseChecksum(), staged.GetBaseChecksum())
-		buf, err := c.Output()
+		buf, err := rpmOstree(ctx, "db", "diff", "--format=json", booted.baseChecksum(), staged.baseChecksum())
 		if err != nil {
 			return err
 		}
 
 		if *packages, err = formatPkgDiff(buf); err != nil {
-			return err
+			return fmt.Errorf("parse rpm-ostree db diff: %w", err)
 		}
 	}
 
