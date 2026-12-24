@@ -60,8 +60,6 @@ spec:
             value: "$(tasks.check-release-status.results.release-created)"
           - name: release-tag
             value: "$(tasks.check-release-status.results.release-tag)"
-          - name: release-id
-            value: "$(tasks.check-release-status.results.release-id)"
         workspaces:
           - name: source
             workspace: source
@@ -151,8 +149,6 @@ spec:
       description: True if a new release was created, false otherwise
     - name: release-tag
       description: The tag name of the release if one was created
-    - name: release-id
-      description: The ID of the release if one was created
   workspaces:
     - name: source
   steps:
@@ -177,36 +173,18 @@ spec:
 
         # Check for latest release
         echo "Checking latest release information..."
-        LATEST_RELEASE=$(curl -s H "Authorization: token $GITHUB_TOKEN" \
+        LATEST_RELEASE=$(curl -sf -H "Authorization: token $GITHUB_TOKEN" \
           "https://api.github.com/repos/pabrahamsson/rpmostree_exporter/releases/latest")
 
         # Get the tag name and display info
         TAG_NAME=$(echo $LATEST_RELEASE | jq -r '.tag_name')
         RELEASE_NAME=$(echo $LATEST_RELEASE | jq -r '.name')
-        RELEASE_ID=$(echo $LATEST_RELEASE | jq -r '.id')
 
         echo "Latest release: $TAG_NAME - $RELEASE_NAME"
 
-        # Check if this is a new release by comparing with recent git history
-        #git config --global --add safe.directory $(pwd)
-        #git fetch --tags
-
-        # Check if the tag exists in local git history, if not it's likely new
-        #if git rev-parse -q --verify "refs/tags/$TAG_NAME" >/dev/null; then
-        #  # Tag exists locally - probably not a new release
-        #  echo -n "false" | tee "$(results.release-created.path)"
-        #  echo
-        #  echo "Release with tag $TAG_NAME already exists locally."
-        #else
-        #  echo -n "true" | tee "$(results.release-created.path)"
-        #  echo
-        #  echo "New release detected with tag $TAG_NAME."
-        #fi
-
-        # Store the tag name and release ID for potential use by later tasks
+        # Store the tag name for potential use by later tasks
         printf "%s" "$(params.release-created)" > "$(results.release-created.path)"
         printf "%s" "$TAG_NAME" > "$(results.release-tag.path)"
-        printf "%s" "$RELEASE_ID" > "$(results.release-id.path)"
         echo "release-created: $(params.release-created)"
 ---
 apiVersion: tekton.dev/v1
@@ -217,7 +195,6 @@ spec:
   params:
     - name: release-created
     - name: release-tag
-    - name: release-id
   workspaces:
     - name: source
   steps:
@@ -225,12 +202,11 @@ spec:
       image: quay.io/hummingbird/go:1.27@sha256:b9ae637b0b92d56c49ea0606fceb4ad4c39b845afcd5554d203c51d5474abca1
       workingDir: $(workspaces.source.path)
       script: |
-        $!/usr/bin/env bash
+        #!/usr/bin/env bash
         set -e
 
         echo "release-created: $(params.release-created)"
         echo "release-tag: $(params.release-tag)"
-        echo "release-id: $(params.release-id)"
 
         if [[ "$(params.release-created)" != "true" ]]; then
           echo "Skipping artifact build."
@@ -240,7 +216,10 @@ spec:
         echo "Building project artifacts for release $(params.release-tag)..."
 
         git config --global --add safe.directory $(pwd)
-        make VERSION=$(params.release-tag) && make gotest && make checksums
+        # Separate lines: set -e ignores a failure in the middle of an && chain.
+        make VERSION=$(params.release-tag)
+        make gotest
+        make checksums
 
         echo "New release detected with tag $(params.release-tag). Proceeding with artifact upload."
 
