@@ -61,7 +61,7 @@ echo '{"pkgdiff":[["htop",0,{"NewPackage":["htop","3.4.1","x86_64"]}]]}';;`,
 				defer func() { scrapeTimeout = old }()
 			}
 
-			e, _ := NewExporter(*slog.Default())
+			e := NewExporter(*slog.Default())
 			start := time.Now()
 			if err := testutil.CollectAndCompare(e, strings.NewReader(tc.want)); err != nil {
 				t.Fatal(err)

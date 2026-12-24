@@ -36,32 +36,20 @@ var (
 )
 
 type Exporter struct {
-	mutex            sync.RWMutex
-	up               prometheus.Gauge
-	totalScrapes     prometheus.Counter
-	updatesAvailable prometheus.Gauge
-	logger           slog.Logger
+	mutex        sync.RWMutex
+	totalScrapes prometheus.Counter
+	logger       slog.Logger
 }
 
-func NewExporter(logger slog.Logger) (*Exporter, error) {
+func NewExporter(logger slog.Logger) *Exporter {
 	return &Exporter{
 		totalScrapes: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "exporter_scrapes_total",
 			Help:      "Current total rpm-ostree scrapes.",
 		}),
-		up: prometheus.NewGauge(prometheus.GaugeOpts{
-			Namespace: namespace,
-			Name:      "up",
-			Help:      "Was the last scrape of rpm-ostree successful.",
-		}),
-		updatesAvailable: prometheus.NewGauge(prometheus.GaugeOpts{
-			Namespace: namespace,
-			Name:      "updates_available",
-			Help:      "Is there a staged rpm-ostree deployment available.",
-		}),
 		logger: logger,
-	}, nil
+	}
 }
 
 // Describe describes all the metrics ever exported by the rpmostree exporter.
@@ -105,9 +93,7 @@ func (e *Exporter) scrape(ch chan<- prometheus.Metric) (up float64) {
 }
 
 type Diff struct {
-	OstreeCommitFrom string              `json:"ostree-commit-from"`
-	OstreeCommitTo   string              `json:"ostree-commit-to"`
-	PkgDiff          [][]json.RawMessage `json:"pkgdiff"`
+	PkgDiff [][]json.RawMessage `json:"pkgdiff"`
 }
 
 type Package struct {
@@ -236,12 +222,7 @@ func main() {
 	logger := promslog.New(promslogConfig)
 
 	logger.Info("Schtarrrrting!!")
-	exporter, err := NewExporter(*logger)
-	if err != nil {
-		logger.Error("Error creating an exporter", slog.Any("error", err))
-		os.Exit(1)
-	}
-	prometheus.MustRegister(exporter)
+	prometheus.MustRegister(NewExporter(*logger))
 
 	http.Handle("/metrics", promhttp.Handler())
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
