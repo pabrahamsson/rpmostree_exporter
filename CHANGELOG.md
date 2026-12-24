@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.21](https://github.com/pabrahamsson/rpmostree_exporter/compare/v0.8.20...v0.8.21) (2026-12-24)
+
+
+### Bug Fixes
+
+* handle rpm-ostree hangs and errors ([#428](https://github.com/pabrahamsson/rpmostree_exporter/issues/428)) ([4c38d35](https://github.com/pabrahamsson/rpmostree_exporter/commit/4c38d35f5ea45f63bcaa716a3e9c2bccb47b75c8))
+
 ## [0.8.20](https://github.com/pabrahamsson/rpmostree_exporter/compare/v0.8.19...v0.8.20) (2026-12-23)
 
 
