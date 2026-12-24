@@ -1,56 +1,76 @@
 package main
 
 import (
-	"context"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-type rpmostree struct {
-	*httptest.Server
-	response []byte
-}
+const (
+	booted = `{"version":"1","checksum":"aaa","base-checksum":"base","booted":true}`
+	staged = `{"version":"2","checksum":"bbb","staged":true}`
 
-func newRpmostree(response []byte) *rpmostree {
-	r := &rpmostree{response: response}
-	r.Server = httptest.NewServer(handler(r))
-	return r
-}
+	failed = `# HELP rpmostree_exporter_scrapes_total Current total rpm-ostree scrapes.
+# TYPE rpmostree_exporter_scrapes_total counter
+rpmostree_exporter_scrapes_total 1
+# HELP rpmostree_up Was the last scrape of rpm-ostree successful.
+# TYPE rpmostree_up gauge
+rpmostree_up 0
+`
+	updates = `# HELP rpmostree_updates_available Is there a staged rpm-ostree deployment available.
+# TYPE rpmostree_updates_available gauge
+rpmostree_updates_available`
+)
 
-func handler(r *rpmostree) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		_, err := w.Write(r.response)
-		if err != nil {
-			slog.Log(context.Background(), slog.LevelError, "Error writing http response")
-		}
+// Runs the exporter against a fake rpm-ostree on PATH.
+func TestCollect(t *testing.T) {
+	ok := strings.Replace(failed, "rpmostree_up 0", "rpmostree_up 1", 1) + updates
+	status := func(deployments ...string) string {
+		return "status) echo '{\"deployments\":[" + strings.Join(deployments, ",") + "]}';;\n"
 	}
-}
+	for name, tc := range map[string]struct{ cases, want string }{
+		"no update": {status(booted), ok + `{booted="1",packages="",staged=""} 0` + "\n"},
+		// db diff must compare base commits when packages are layered.
+		"staged update": {
+			status(staged, booted) + `db) [ "$*" = "db diff --format=json base bbb" ] || exit 1
+echo '{"pkgdiff":[["htop",0,{"NewPackage":["htop","3.4.1","x86_64"]}]]}';;`,
+			ok + `{booted="1",packages="htop: (none) -> 3.4.1",staged="2"} 1` + "\n",
+		},
+		"db diff fails":        {status(staged, booted) + "db) exit 1;;", failed},
+		"status fails":         {"status) exit 1;;", failed},
+		"not json":             {"status) echo nope;;", failed},
+		"no booted deployment": {status(staged), failed},
+		"hang":                 {"status) sleep 30;;", failed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\n[ \"$RPMOSTREE_CLIENT_ID\" = rpmostree_exporter ] || exit 1\ncase $1 in\n" + tc.cases + "\nesac\n"
+			// #nosec G306
+			if err := os.WriteFile(filepath.Join(dir, "rpm-ostree"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			if name == "hang" {
+				old := scrapeTimeout
+				scrapeTimeout = 200 * time.Millisecond
+				defer func() { scrapeTimeout = old }()
+			}
 
-func expectMetrics(t *testing.T, c prometheus.Collector, fixture string) {
-	// #nosec G304
-	exp, err := os.Open(path.Join("test", fixture))
-	if err != nil {
-		t.Fatalf("Error opening fixture file %q: %v", fixture, err)
+			e, _ := NewExporter(*slog.Default())
+			start := time.Now()
+			if err := testutil.CollectAndCompare(e, strings.NewReader(tc.want)); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("scrape took %s", d)
+			}
+		})
 	}
-	if err := testutil.CollectAndCompare(c, exp); err != nil {
-		t.Fatal("Unexpected metrics returned:", err)
-	}
-}
-
-func TestInvalidConfig(t *testing.T) {
-	r := newRpmostree([]byte("not,enough,fields"))
-	defer r.Close()
-
-	e, _ := NewExporter(*slog.Default())
-
-	expectMetrics(t, e, "invalid_config.metrics")
 }
 
 // From rpi02 on 2026-12-23 (45.20261222.0 -> 45.20261223.0), plus an added package. The removed
