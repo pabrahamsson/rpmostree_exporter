@@ -51,6 +51,8 @@ spec:
         params:
           - name: release-created
             value: "$(tasks.release-please.results.release-created)"
+          - name: revision
+            value: $(params.revision)
         workspaces:
           - name: source
             workspace: source
@@ -60,8 +62,8 @@ spec:
         taskRef:
           name: build-and-upload-release-artifacts
         params:
-          - name: release-created
-            value: "$(tasks.check-release-status.results.release-created)"
+          - name: needs-artifacts
+            value: "$(tasks.check-release-status.results.needs-artifacts)"
           - name: release-tag
             value: "$(tasks.check-release-status.results.release-tag)"
         workspaces:
@@ -148,11 +150,12 @@ metadata:
 spec:
   params:
     - name: release-created
+    - name: revision
   results:
-    - name: release-created
-      description: True if a new release was created, false otherwise
+    - name: needs-artifacts
+      description: True if the latest release is tagged on this commit and its artifacts aren't all uploaded
     - name: release-tag
-      description: The tag name of the release if one was created
+      description: The tag name of the latest release
   workspaces:
     - name: source
   steps:
@@ -186,10 +189,27 @@ spec:
 
         echo "Latest release: $TAG_NAME - $RELEASE_NAME"
 
-        # Store the tag name for potential use by later tasks
-        printf "%s" "$(params.release-created)" > "$(results.release-created.path)"
+        # Compare commits instead of asking whether this run created the release, so
+        # a rerun after a failed build or upload still publishes the artifacts.
+        RELEASE_COMMIT=$(curl -sf -H "Authorization: token $GITHUB_TOKEN" \
+          "https://api.github.com/repos/pabrahamsson/rpmostree_exporter/commits/$TAG_NAME")
+        RELEASE_SHA=$(jq -r '.sha' <<<"$RELEASE_COMMIT")
+        echo "Release commit: $RELEASE_SHA, building: $(params.revision)"
+
+        NEEDS_ARTIFACTS=false
+        if [[ $RELEASE_SHA == "$(params.revision)" ]]; then
+          # The checksums are uploaded last, so with them the release is complete. Leave it
+          # alone then: the build date is in the binaries, so a rebuild would change them.
+          NEEDS_ARTIFACTS=$(jq 'any(.assets[]; .name == "rpmostree_exporter_checksums.txt" and .state == "uploaded") | not' <<<"$LATEST_RELEASE")
+        elif [[ "$(params.release-created)" == true ]]; then
+          echo "A release was created, but $TAG_NAME is not on this commit. Rerun the pipeline on the release commit."
+          exit 1
+        fi
+
+        # Store the results for later tasks
+        printf "%s" "$NEEDS_ARTIFACTS" > "$(results.needs-artifacts.path)"
         printf "%s" "$TAG_NAME" > "$(results.release-tag.path)"
-        echo "release-created: $(params.release-created)"
+        echo "needs-artifacts: $NEEDS_ARTIFACTS"
 ---
 apiVersion: tekton.dev/v1
 kind: Task
@@ -197,7 +217,7 @@ metadata:
   name: build-and-upload-release-artifacts
 spec:
   params:
-    - name: release-created
+    - name: needs-artifacts
     - name: release-tag
   workspaces:
     - name: source
@@ -209,10 +229,10 @@ spec:
         #!/usr/bin/env bash
         set -e
 
-        echo "release-created: $(params.release-created)"
+        echo "needs-artifacts: $(params.needs-artifacts)"
         echo "release-tag: $(params.release-tag)"
 
-        if [[ "$(params.release-created)" != "true" ]]; then
+        if [[ "$(params.needs-artifacts)" != "true" ]]; then
           echo "Skipping artifact build."
           exit 0
         fi
@@ -240,7 +260,7 @@ spec:
         #!/usr/bin/env bash
         set -e
 
-        if [[ "$(params.release-created)" != "true" ]]; then
+        if [[ "$(params.needs-artifacts)" != "true" ]]; then
           echo "Skipping artifact build."
           exit 0
         fi
@@ -248,6 +268,8 @@ spec:
         echo "Uploading artifacts to GitHub release $(params.release-tag)..."
 
         git config --global --add safe.directory $(pwd)
-        gh release upload $(params.release-tag) ./bin/rpmostree_exporter_linux_amd64
-        gh release upload $(params.release-tag) ./bin/rpmostree_exporter_linux_arm64
-        gh release upload $(params.release-tag) ./bin/rpmostree_exporter_checksums.txt
+        # --clobber: replace files left by a failed upload. Keep the checksums last,
+        # check-release-status takes them as the sign of a complete release.
+        gh release upload --clobber $(params.release-tag) ./bin/rpmostree_exporter_linux_amd64
+        gh release upload --clobber $(params.release-tag) ./bin/rpmostree_exporter_linux_arm64
+        gh release upload --clobber $(params.release-tag) ./bin/rpmostree_exporter_checksums.txt
