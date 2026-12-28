@@ -248,7 +248,7 @@ spec:
         echo "New release detected with tag $(params.release-tag). Proceeding with artifact upload."
 
     - name: upload-artifacts
-      image: quay.io/pabrahamsson/gh-cli:2.108@sha256:9a4db78bae5fc4838e68c0fccf6ae3f30595685819099164de1be7efe014861e
+      image: quay.io/pabrahamsson/gh-cli:2.108@sha256:f1c79cce82fb2139f6e0477491f470ab6747ac12c17a649dc5a19a39c658a8d5
       workingDir: $(workspaces.source.path)
       env:
         - name: GITHUB_TOKEN
